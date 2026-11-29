@@ -255,14 +255,20 @@ def write_save(text):
         Path(SAVE_FILE).write_text(text)
 
 
+def stored(key):
+    """localStorage value as a str, or None (a missing key is JS null, which isn't Python None)."""
+    value = localStorage.getItem(key)
+    return value if isinstance(value, str) else None
+
+
 def load_state():
-    state = localStorage.getItem("blackjack_state")
+    state = stored("blackjack_state")
     return json.loads(state) if state else None
 
 
 def new_game():
     """Starts a new game. The save file it starts with is kept so replays always see the same file."""
-    state = {"seed": random.randrange(2**32), "answers": [], "save": localStorage.getItem(SAVE_FILE)}
+    state = {"seed": random.randrange(2**32), "answers": [], "save": stored(SAVE_FILE)}
     localStorage.setItem("blackjack_state", json.dumps(state))
     return state
 
