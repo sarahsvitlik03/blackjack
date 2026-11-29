@@ -1,47 +1,50 @@
+"""Browser version of app.py for GitHub Pages: runs blackjack_game.py in Pyodide and renders table.html.
+
+The browser can't pause Python at input(), so every answer replays the game from the start with the same
+random seed and all earlier answers, stopping at the next input(). The page and the save file live in localStorage.
+"""
+
 import builtins
 import html
-import queue
+import json
+import os
+import random
 import re
-import threading
-import time
 import traceback
 import types
-import uuid
+import time
 from pathlib import Path
 
-from flask import Flask, redirect, render_template, request, session
+from jinja2 import Environment, FileSystemLoader
+from js import localStorage
 
-app = Flask(__name__)
-app.secret_key = "dev-secret-change-me"
-
-GAME_FILE = Path(__file__).with_name("blackjack_game.py")
+HERE = Path(__file__).parent
+GAME_FILE = HERE / "blackjack_game.py"
+SAVE_FILE = "blackjack_save.json"
 ANSI = re.compile(r"\x1b\[(\d+)m")
 BLANK_LINES = re.compile(r"\n[ \t]*\n(?:[ \t]*\n)*")
 FLIP = "flips his hidden card: the "
 RANKS = {"Ace": "A", "King": "K", "Queen": "Q", "Jack": "J"}
 SUITS = {"Hearts": "♥", "Diamonds": "♦", "Clubs": "♣", "Spades": "♠"}
 
-games = {}
+env = Environment(loader=FileSystemLoader(HERE), autoescape=True)
 
 
-class GameStopped(BaseException):
+class GamePaused(BaseException):
     pass
 
 
 class GameSession:
-    """Runs blackjack_game.py in a background thread. print() goes to the page, input() comes from the form.
+    """Runs blackjack_game.py with the given answers, then stops at the first input() it has no answer for.
 
     The game's time.sleep() calls (its typewriter pauses) are recorded instead of slept, so the page
     can replay the same typing speed with CSS.
     """
 
-    def __init__(self):
+    def __init__(self, seed, answers):
         self.output = []
         self.times = []
-        self.inputs = queue.Queue()
-        self.lock = threading.Lock()
-        self.prompts = 0
-        self.waiting = False
+        self.answers = list(answers)
         self.finished = False
         self.mark = 0
         self.clock = 0.0
@@ -53,30 +56,15 @@ class GameSession:
             **{k: getattr(time, k) for k in dir(time) if not k.startswith("_")}
         )
         self.time_module.sleep = self._sleep
-        self.thread = threading.Thread(target=self._run, daemon=True)
-        self.thread.start()
+        random.seed(seed)
+        self._run()
 
     def text(self, since=0):
-        with self.lock:
-            return "".join(self.output[since:])
+        return "".join(self.output[since:])
 
     def step(self):
         """Characters printed since the last answer, each with the moment it should appear."""
-        with self.lock:
-            return [(ch, t) for text, t in zip(self.output[self.mark:], self.times[self.mark:]) for ch in text]
-
-    def send(self, line):
-        prompts = self.prompts
-        self.inputs.put(line)
-        self.wait_for_prompt(after=prompts)
-
-    def wait_for_prompt(self, after=-1, timeout=30):
-        end = time.time() + timeout
-        while not self.finished and not (self.waiting and self.prompts > after) and time.time() < end:
-            time.sleep(0.02)
-
-    def stop(self):
-        self.inputs.put(None)
+        return [(ch, t) for text, t in zip(self.output[self.mark:], self.times[self.mark:]) for ch in text]
 
     def _sleep(self, seconds):
         self.clock += seconds
@@ -98,20 +86,16 @@ class GameSession:
 
     def _print(self, *args, sep=" ", end="\n", file=None, flush=False):
         self._track_cards()
-        with self.lock:
-            self.output.append(sep.join(str(a) for a in args) + end)
-            self.times.append(self.clock)
+        self.output.append(sep.join(str(a) for a in args) + end)
+        self.times.append(self.clock)
 
     def _input(self, prompt=""):
         if prompt:
             self._print(prompt, end="")
         self._track_cards()
-        self.prompts += 1
-        self.waiting = True
-        line = self.inputs.get()
-        self.waiting = False
-        if line is None:
-            raise GameStopped
+        if not self.answers:
+            raise GamePaused
+        line = self.answers.pop(0)
         self._print(line)
         self.last_answer = line
         self.mark = len(self.output)
@@ -130,12 +114,13 @@ class GameSession:
         self.namespace.update({"__builtins__": game_builtins, "__name__": "blackjack_game"})
         try:
             exec(compile(GAME_FILE.read_text(), str(GAME_FILE), "exec"), self.namespace)
-        except GameStopped:
+        except GamePaused:
             return
+        except SystemExit:
+            pass
         except Exception:
             self._print(f"\n\033[91mThe game crashed:\n{traceback.format_exc()}\033[0m")
-        finally:
-            self.finished = True
+        self.finished = True
 
 
 def typed_log(chars):
@@ -258,50 +243,62 @@ def table_view(game, chars):
     }
 
 
-def current_game():
-    return games.get(session.get("game_id"))
+def read_save():
+    return Path(SAVE_FILE).read_text() if os.path.exists(SAVE_FILE) else None
+
+
+def write_save(text):
+    if text is None:
+        if os.path.exists(SAVE_FILE):
+            os.remove(SAVE_FILE)
+    else:
+        Path(SAVE_FILE).write_text(text)
+
+
+def load_state():
+    state = localStorage.getItem("blackjack_state")
+    return json.loads(state) if state else None
 
 
 def new_game():
-    old = current_game()
-    if old:
-        old.stop()
-        games.pop(session["game_id"], None)
-    game_id = uuid.uuid4().hex
-    games[game_id] = GameSession()
-    session["game_id"] = game_id
-    return games[game_id]
+    """Starts a new game. The save file it starts with is kept so replays always see the same file."""
+    state = {"seed": random.randrange(2**32), "answers": [], "save": localStorage.getItem(SAVE_FILE)}
+    localStorage.setItem("blackjack_state", json.dumps(state))
+    return state
 
 
-@app.route("/")
-def index():
-    game = current_game() or new_game()
-    game.wait_for_prompt()
+def play(state):
+    write_save(state["save"])
+    game = GameSession(state["seed"], state["answers"])
+    saved = read_save()
+    if saved is None:
+        localStorage.removeItem(SAVE_FILE)
+    else:
+        localStorage.setItem(SAVE_FILE, saved)
+    return game
+
+
+def render(game):
     chars = game.step()
     log, total = typed_log(chars)
-    return render_template(
-        "index.html",
+    return env.get_template("table.html").render(
         log=log,
         total=total,
         last_answer=game.last_answer,
         table=table_view(game, chars),
         finished=game.finished,
+        url_for=lambda endpoint, filename: filename,
     )
 
 
-@app.route("/answer", methods=["POST"])
-def answer():
-    game = current_game()
-    if game and not game.finished:
-        game.send(request.form.get("line", "")[:200])
-    return redirect("/")
-
-
-@app.route("/new", methods=["POST"])
-def restart():
-    new_game()
-    return redirect("/")
-
-
-if __name__ == "__main__":
-    app.run(debug=True)
+def page(action=None, line=""):
+    """Called by index.html for the first page and for each form: action is "/answer", "/new" or None."""
+    state = load_state() or new_game()
+    if action == "/new":
+        state = new_game()
+    elif action == "/answer" and not state.get("finished"):
+        state["answers"].append(line[:200])
+    game = play(state)
+    state["finished"] = game.finished
+    localStorage.setItem("blackjack_state", json.dumps(state))
+    return render(game)
