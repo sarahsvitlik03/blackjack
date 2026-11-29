@@ -1,27 +1,31 @@
+"""Runs blackjack_game.py in the browser (Pyodide) for GitHub Pages.
+
+Same idea as app.py, but there is no server: a static page cannot keep a game paused at input(),
+so every answer replays the game from the start with the same random seed and all previous answers.
+The game stops at the first unanswered input(), which leaves it in exactly the state the Flask app shows.
+"""
+
 import builtins
 import html
-import queue
+import random
 import re
-import threading
 import time
 import traceback
 import types
-import uuid
 from pathlib import Path
 
-from flask import Flask, redirect, render_template, request, session
+from jinja2 import Environment, FileSystemLoader
 
-app = Flask(__name__)
-app.secret_key = "dev-secret-change-me"
-
-GAME_FILE = Path(__file__).with_name("blackjack_game.py")
+HERE = Path(__file__).parent
+GAME_FILE = HERE / "blackjack_game.py"
+SAVE_FILE = Path("blackjack_save.json")
 ANSI = re.compile(r"\x1b\[(\d+)m")
 BLANK_LINES = re.compile(r"\n[ \t]*\n(?:[ \t]*\n)*")
 FLIP = "flips his hidden card: the "
 RANKS = {"Ace": "A", "King": "K", "Queen": "Q", "Jack": "J"}
 SUITS = {"Hearts": "♥", "Diamonds": "♦", "Clubs": "♣", "Spades": "♠"}
 
-games = {}
+templates = Environment(loader=FileSystemLoader(str(HERE)), autoescape=True)
 
 
 class GameStopped(BaseException):
@@ -29,19 +33,12 @@ class GameStopped(BaseException):
 
 
 class GameSession:
-    """Runs blackjack_game.py in a background thread. print() goes to the page, input() comes from the form.
+    """Plays blackjack_game.py with a list of answers. print() is recorded, input() takes the next answer."""
 
-    The game's time.sleep() calls (its typewriter pauses) are recorded instead of slept, so the page
-    can replay the same typing speed with CSS.
-    """
-
-    def __init__(self):
+    def __init__(self, seed, answers):
+        self.answers = list(answers)
         self.output = []
         self.times = []
-        self.inputs = queue.Queue()
-        self.lock = threading.Lock()
-        self.prompts = 0
-        self.waiting = False
         self.finished = False
         self.mark = 0
         self.clock = 0.0
@@ -53,30 +50,15 @@ class GameSession:
             **{k: getattr(time, k) for k in dir(time) if not k.startswith("_")}
         )
         self.time_module.sleep = self._sleep
-        self.thread = threading.Thread(target=self._run, daemon=True)
-        self.thread.start()
+        random.seed(seed)
+        self._run()
 
     def text(self, since=0):
-        with self.lock:
-            return "".join(self.output[since:])
+        return "".join(self.output[since:])
 
     def step(self):
         """Characters printed since the last answer, each with the moment it should appear."""
-        with self.lock:
-            return [(ch, t) for text, t in zip(self.output[self.mark:], self.times[self.mark:]) for ch in text]
-
-    def send(self, line):
-        prompts = self.prompts
-        self.inputs.put(line)
-        self.wait_for_prompt(after=prompts)
-
-    def wait_for_prompt(self, after=-1, timeout=30):
-        end = time.time() + timeout
-        while not self.finished and not (self.waiting and self.prompts > after) and time.time() < end:
-            time.sleep(0.02)
-
-    def stop(self):
-        self.inputs.put(None)
+        return [(ch, t) for text, t in zip(self.output[self.mark:], self.times[self.mark:]) for ch in text]
 
     def _sleep(self, seconds):
         self.clock += seconds
@@ -98,20 +80,16 @@ class GameSession:
 
     def _print(self, *args, sep=" ", end="\n", file=None, flush=False):
         self._track_cards()
-        with self.lock:
-            self.output.append(sep.join(str(a) for a in args) + end)
-            self.times.append(self.clock)
+        self.output.append(sep.join(str(a) for a in args) + end)
+        self.times.append(self.clock)
 
     def _input(self, prompt=""):
         if prompt:
             self._print(prompt, end="")
         self._track_cards()
-        self.prompts += 1
-        self.waiting = True
-        line = self.inputs.get()
-        self.waiting = False
-        if line is None:
+        if not self.answers:
             raise GameStopped
+        line = self.answers.pop(0)
         self._print(line)
         self.last_answer = line
         self.mark = len(self.output)
@@ -134,8 +112,7 @@ class GameSession:
             return
         except Exception:
             self._print(f"\n\033[91mThe game crashed:\n{traceback.format_exc()}\033[0m")
-        finally:
-            self.finished = True
+        self.finished = True
 
 
 def typed_log(chars):
@@ -258,29 +235,16 @@ def table_view(game, chars):
     }
 
 
-def current_game():
-    return games.get(session.get("game_id"))
-
-
-def new_game():
-    old = current_game()
-    if old:
-        old.stop()
-        games.pop(session["game_id"], None)
-    game_id = uuid.uuid4().hex
-    games[game_id] = GameSession()
-    session["game_id"] = game_id
-    return games[game_id]
-
-
-@app.route("/")
-def index():
-    game = current_game() or new_game()
-    game.wait_for_prompt()
+def render(seed, answers, save_at_start=None):
+    """HTML for the table after the given answers. save_at_start is the save file as it was when this game began."""
+    if not save_at_start:
+        SAVE_FILE.unlink(missing_ok=True)
+    else:
+        SAVE_FILE.write_text(save_at_start)
+    game = GameSession(seed, answers)
     chars = game.step()
     log, total = typed_log(chars)
-    return render_template(
-        "index.html",
+    return templates.get_template("page.html").render(
         log=log,
         total=total,
         last_answer=game.last_answer,
@@ -289,19 +253,5 @@ def index():
     )
 
 
-@app.route("/answer", methods=["POST"])
-def answer():
-    game = current_game()
-    if game and not game.finished:
-        game.send(request.form.get("line", "")[:200])
-    return redirect("/")
-
-
-@app.route("/new", methods=["POST"])
-def restart():
-    new_game()
-    return redirect("/")
-
-
-if __name__ == "__main__":
-    app.run(debug=True)
+def saved_game():
+    return SAVE_FILE.read_text() if SAVE_FILE.exists() else None
