@@ -38,14 +38,17 @@
     const newSeed = () => Math.floor(Math.random() * 2 ** 31);
 
     function newGame() {
-      state = { seed: newSeed(), answers: [], save: localStorage.getItem(SAVE) || "" };
+      const save = localStorage.getItem(SAVE) || "";
+      state = { seed: newSeed(), answers: [], save, lastSave: save };
     }
 
     function show() {
-      localStorage.setItem(STATE, JSON.stringify(state));
       app.innerHTML = web.render(state.seed, state.answers, state.save);
-      const saved = web.saved_game();
-      if (saved) localStorage.setItem(SAVE, saved);
+      // Replaying re-runs old saves too, so only store the save file when this answer changed it.
+      const saved = web.saved_game() || "";
+      if (saved && saved !== state.lastSave) localStorage.setItem(SAVE, saved);
+      state.lastSave = saved;
+      localStorage.setItem(STATE, JSON.stringify(state));
       app.querySelector("input[name=line], .deal-button")?.focus();
     }
 
