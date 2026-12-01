@@ -1,0 +1,92 @@
+{% macro cards(hand) %}
+  {% for layer in hand.layers %}
+    <div class="layer" style="animation: {{ layer.style }}">
+      {% for card in layer.cards %}
+        {% if card.hidden %}
+          <div class="card back" role="img" aria-label="{{ card.label }}" style="animation: {{ card.style }}"></div>
+        {% else %}
+          <div class="card{% if card.red %} red{% endif %}{% if card.flip is not none %} flip{% endif %}" role="img" aria-label="{{ card.label }}"
+               style="animation: {{ card.style }}{% if card.flip is not none %}; --f: {{ '%.2f' % card.flip }}s{% endif %}">
+            <span class="corner" aria-hidden="true">{{ card.rank }}<span>{{ card.suit }}</span></span>
+            <span class="suit" aria-hidden="true">{{ card.suit or card.rank }}</span>
+            <span class="corner bottom" aria-hidden="true">{{ card.rank }}<span>{{ card.suit }}</span></span>
+          </div>
+        {% endif %}
+      {% endfor %}
+    </div>
+  {% endfor %}
+{% endmacro %}
+
+{% macro score(hand, who) %}
+  <p class="score" aria-label="{{ who }} score: {{ hand.scores[-1].value if hand else 0 }}">
+    <span class="score-label">Score</span>
+    <span class="score-value">
+      {% if hand %}{% for s in hand.scores %}<span class="win" style="animation: {{ s.style }}">{{ s.value }}</span>{% endfor %}{% else %}<span>0</span>{% endif %}
+    </span>
+  </p>
+{% endmacro %}
+
+<main class="game" aria-labelledby="game-title">
+  <input type="checkbox" id="skip" class="skip-toggle" />
+  <header class="header">
+    <div>
+      <p class="eyebrow">The house</p>
+      <h1 id="game-title">Blackjack</h1>
+    </div>
+    <div class="table-info">
+      <small>Table</small>
+      <p>Classic · Dealer hits 16</p>
+    </div>
+  </header>
+
+  <section class="table" aria-label="Blackjack table">
+    <section class="hand" aria-labelledby="dealer-title">
+      <div class="hand-heading">
+        <div>
+          <h2 id="dealer-title">Dealer</h2>
+          <p class="hand-description">Stands on 17</p>
+        </div>
+        {{ score(table.dealer if table else none, 'Dealer') }}
+      </div>
+      <div class="cards" aria-label="Dealer cards">
+        {% if table %}{{ cards(table.dealer) }}{% endif %}
+      </div>
+    </section>
+
+    <div class="round-status" role="status">
+      <p class="eyebrow">Round status</p>
+      <strong class="ty" style="--d:{{ '%.2f' % total }}s">{{ table.status if table else "" }}</strong>
+    </div>
+
+    <section class="hand" aria-labelledby="player-title">
+      <div class="hand-heading">
+        <div>
+          <h2 id="player-title">Your hand</h2>
+        </div>
+        {{ score(table.player if table else none, 'Your') }}
+      </div>
+      <div class="cards" aria-label="Your cards">
+        {% if table %}{{ cards(table.player) }}{% endif %}
+      </div>
+    </section>
+  </section>
+
+  <section class="log" aria-label="Game text" style="--total:{{ '%.2f' % total }}s">
+    {% if total > 0 %}<label for="skip" class="skip">Skip ›</label>{% endif %}
+    <pre>{% if last_answer is not none %}<span class="you">&gt; {{ last_answer }}</span>
+{% endif %}{{ log | safe }}<span class="caret" aria-hidden="true">▌</span></pre>
+  </section>
+
+  <footer class="footer" id="answer">
+    {% if finished %}
+      <form data-action="new">
+        <button class="deal-button" type="submit">Deal again</button>
+      </form>
+    {% else %}
+      <form class="answer" data-action="answer">
+        <input name="line" aria-label="Your answer" placeholder="Type your answer and press Enter" autocomplete="off" autofocus />
+        <button class="deal-button" type="submit">Send</button>
+      </form>
+    {% endif %}
+  </footer>
+</main>

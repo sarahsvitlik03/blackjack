@@ -20,3 +20,11 @@ Type your answer in the box and press Enter. Saving (option 5) writes `blackjack
 - `app.py` – Flask routes: `/` (table page), `/answer` (sends your answer to the game), `/new` (new game after game over)
 - `blackjack_game.py` – your notebook's game code
 - `templates/index.html`, `static/style.css` – the table design; cards and scores come from the game's `player`, `dealer` and `CARDHAND`
+
+## GitHub Pages (`docs/`)
+GitHub Pages only serves static files, so it can't run Flask. `docs/` is a static copy that runs the same `blackjack_game.py` in the browser with [Pyodide](https://pyodide.org):
+- `docs/web.py` – the game runner and table views from `app.py`, without Flask. Each answer replays the game from the start with the same random seed, so it stops at the same `input()` the Flask app would.
+- `docs/page.html` – the table template (same as `templates/index.html`); `docs/index.html` loads Pyodide and passes your answers to `web.py`.
+- Your game and saves are kept in the browser's localStorage.
+
+If you change `blackjack_game.py` or `static/style.css`, copy them into `docs/` too. Test locally with `python3 -m http.server -d docs` and open http://localhost:8000.
